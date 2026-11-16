@@ -289,9 +289,9 @@ export default function HomePage() {
             <div className="xh-node" style={{left:'calc(50% - 23px)'}} title="Delivery"><svg viewBox="0 0 24 24"><path d="M21 8 12 3 3 8v8l9 5 9-5V8ZM3 8l9 5m0 0 9-5m-9 5v8"/></svg></div>
             <div className="xh-node done" style={{right:6}} title="EscrowFinish"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg></div>
             <span className="xh-sail" aria-hidden="true" style={{position:'absolute',top:18,left:18,color:'var(--ec-sail)',filter:'drop-shadow(0 2px 4px rgba(11,27,51,.35))',animation:'xhsail 9s ease-in-out infinite'}}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M22 18H2a4 4 0 0 0 4 4h12a4 4 0 0 0 4-4Z"/><path d="M21 14 10 2 3 14h18Z"/><path d="M10 2v16"/></svg></span>
-            <div className="xh-node-label lbl-left" style={{left:-22}}><b>Payment locked</b>EscrowCreate on XRPL</div>
-            <div className="xh-node-label lbl-mid" style={{left:'calc(50% - 60px)'}}><b>Item delivered</b>buyer confirms receipt</div>
-            <div className="xh-node-label lbl-right" style={{right:-22}}><b>Escrow releases</b>seller paid automatically</div>
+            <div className="xh-node-label lbl-left" style={{left:-22}}><b>Conditioned lock</b>PREIMAGE-SHA-256 escrow</div>
+            <div className="xh-node-label lbl-mid" style={{left:'calc(50% - 60px)'}}><b>Vault unlocks</b>24h buyer protection</div>
+            <div className="xh-node-label lbl-right" style={{right:-22}}><b>On-chain release</b>confirmed or undisputed</div>
           </div>
           <div style={{position:'relative',height:38,margin:'0 -26px'}}>
             <svg className="xh-wave-svg" style={{position:'absolute',bottom:0,left:0,width:'200%',height:38,animation:'xhdrift 12s linear infinite'}} viewBox="0 0 1200 54" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
@@ -539,12 +539,12 @@ export default function HomePage() {
       {/* HOW ESCROW KEEPS YOU SAFE */}
       <div id="how-it-works" style={{background:'var(--xh-bg2)',borderRadius:18,padding:'36px 20px',marginBottom:36}}>
         <h2 className="xh-display" style={{fontSize:23,fontWeight:700,color:'var(--xh-text)',textAlign:'center',marginBottom:6,letterSpacing:'-0.02em'}}>Verified by the ledger</h2>
-        <p style={{fontSize:14,color:'var(--xh-text3)',textAlign:'center',marginBottom:28,maxWidth:540,marginLeft:'auto',marginRight:'auto'}}>Every step is a real XRPL transaction you can verify yourself.</p>
+        <p style={{fontSize:14,color:'var(--xh-text3)',textAlign:'center',marginBottom:28,maxWidth:580,marginLeft:'auto',marginRight:'auto'}}>Every purchase uses cryptographically conditioned XRPL escrow (<code>PREIMAGE-SHA-256</code>) verifiable directly on-chain.</p>
         <div className="xh-steps-grid">
           {[
-            {k:'STEP 1 · ESCROWCREATE',title:'Buyer locks payment',desc:'XRP is held in an on-chain XRPL escrow — neither the platform nor the seller can touch it.'},
-            {k:'STEP 2 · DELIVERY',title:'Seller delivers',desc:'Digital files, 3D assets, UI templates, software, or creative goods are delivered via the encrypted vault or direct handover, then the buyer confirms receipt.'},
-            {k:'STEP 3 · ESCROWFINISH',title:'Escrow releases',desc:'On confirmation, the escrow pays out to the seller automatically.'},
+            {k:'STEP 1 · CONDITIONED ESCROWCREATE',title:'Buyer locks payment',desc:'XRP or RLUSD is locked in a PREIMAGE-SHA-256 conditioned XRPL escrow with a 14-day arbitration window — neither XRPHarbor nor the seller holds custody.'},
+            {k:'STEP 2 · R2 VAULT & 24H PROTECTION',title:'Vault unlocks & buyer verifies',desc:'Once conditioned EscrowCreate is validated on-chain, the encrypted R2 Vault unlocks. Buyers can release funds immediately or report corrupted files within 24h (72h for physical/custom deliveries).'},
+            {k:'STEP 3 · ON-CHAIN ESCROWFINISH',title:'Escrow settles on-chain',desc:'When the buyer confirms—or automatically once the 24h protection window clears with no dispute—the conditional escrow settles to the seller via EscrowFinish.'},
           ].map(s=>(
             <div key={s.k} style={{background:'var(--xh-surface)',border:'1px solid var(--xh-border)',borderRadius:14,boxShadow:'0 1px 2px rgba(10,35,66,.06),0 9px 24px -8px rgba(10,35,66,.17)',padding:'22px 22px',minWidth:0}}>
               <div className="xh-mono" style={{fontSize:10.5,letterSpacing:'0.08em',color:'var(--xh-accent)',marginBottom:11}}>{s.k}</div>
@@ -553,9 +553,9 @@ export default function HomePage() {
             </div>
           ))}
         </div>
-        <div style={{display:'flex',alignItems:'center',gap:10,marginTop:24,background:'var(--xh-surface)',border:'1px solid var(--xh-border)',borderLeft:'3px solid #f59e0b',borderRadius:12,padding:'13px 16px',boxShadow:'0 1px 2px rgba(10,35,66,.06),0 9px 24px -8px rgba(10,35,66,.17)',maxWidth:720,marginLeft:'auto',marginRight:'auto'}}>
+        <div style={{display:'flex',alignItems:'center',gap:10,marginTop:24,background:'var(--xh-surface)',border:'1px solid var(--xh-border)',borderLeft:'3px solid #f59e0b',borderRadius:12,padding:'13px 16px',boxShadow:'0 1px 2px rgba(10,35,66,.06),0 9px 24px -8px rgba(10,35,66,.17)',maxWidth:760,marginLeft:'auto',marginRight:'auto'}}>
           <span style={{fontSize:18}}>🛟</span>
-          <span style={{fontSize:13,color:'var(--xh-text2)',lineHeight:1.5}}>Something wrong? Open a dispute and reclaim your XRP — the seller can never release funds without your confirmation.</span>
+          <span style={{fontSize:13,color:'var(--xh-text2)',lineHeight:1.5}}>Corrupted file or non-delivery? Open a dispute within the <b>24h digital</b> (or <b>72h physical</b>) protection window to freeze fulfillment release for admin R2 inspection — approved refunds reclaim 100% on-chain via <code>EscrowCancel</code> after the 14-day hold.</span>
         </div>
       </div>
 
@@ -598,11 +598,11 @@ export default function HomePage() {
         </div>
         <div style={{maxWidth:760,margin:'0 auto'}}>
           {[
-            {q:'What is XRPL escrow and why should I trust it?',a:(<>XRPL escrow is a native feature of the XRP Ledger that locks XRP between two parties. When you buy here, your XRP isn’t held by us — it’s locked by the ledger itself via an <code>EscrowCreate</code> transaction. The seller can’t touch it until you confirm receipt, and if they never deliver the escrow expires and your XRP returns automatically.</>),open:false},
+            {q:'What is XRPL escrow and why should I trust it?',a:(<>XRPL escrow is a native feature of the XRP Ledger that locks XRP or RLUSD on-chain between buyer and seller via a cryptographically conditioned <code>EscrowCreate</code> (<code>PREIMAGE-SHA-256</code>) transaction. Neither XRPHarbor nor the seller holds custody of your funds. Once verified on-chain, the encrypted R2 Vault unlocks and you have a <b>24-hour Buyer Protection Window</b> (72h for physical/custom items) to release immediately or open a corrupted-file dispute before automatic on-chain release.</>),open:false},
             {q:'What fees does XRPHarbor charge?',a:(<><b>0% commission on all sales</b> — sellers receive <b>100% of the sale price</b> directly via on-chain escrow. No buyer fees, no listing fees, no withdrawal fees. Optional visibility upgrades include <code>Featured</code> listings (10 XRP for seven days) and <code>Pro</code> membership (50 XRP for 30 days).</>),open:false},
             {q:'How do I get XRP to buy something?',a:(<>Install Xaman, buy XRP from an exchange like Coinbase or Binance, then withdraw to your Xaman address. Connect Xaman here and you’re ready to trade — about fifteen minutes the first time.</>),open:false},
-            {q:'What if the seller does not deliver?',a:(<>You simply don’t release the escrow, so the seller can’t access the XRP. After the escrow window (seven days for physical items, 24 hours for digital) you can cancel and your XRP returns. Open a dispute if you need our team to review.</>),open:false},
-            {q:'How do encrypted vault delivery & promo codes work?',a:(<>Digital creators can upload <code>.ZIP</code>, <code>.PDF</code>, <code>.BLEND</code>, or <code>.GLB</code> archives and license keys directly into XRPHarbor’s SHA-256 verified Encrypted Vault — unlocking automatically for the buyer once <code>EscrowCreate</code> is confirmed on-chain. Buyers can also apply store promo codes (such as <code>HARBOR10</code>) directly at checkout for an instant automatic escrow discount.</>),open:false}
+            {q:'How do buyer protection, disputes & refunds work?',a:(<>Every order locks XRP/RLUSD in a <code>PREIMAGE-SHA-256</code> conditioned XRPL escrow. For digital vault items, you can release funds right away or open a verified corrupted/mismatched-file dispute within the <b>24-hour Buyer Protection Window</b> (<b>72 hours</b> for physical/custom items). If no dispute is opened within that window, the conditional escrow automatically approves and settles to the seller on-chain — preventing download-and-refund abuse while protecting buyers against broken deliveries. If a seller never delivers (e.g. non-vault order) or a dispute is resolved in the buyer’s favor, 100% of funds are refundable on-chain via <code>EscrowCancel</code> once the <b>14-day</b> <code>CancelAfter</code> expiration passes.</>),open:false},
+            {q:'How do encrypted vault delivery & promo codes work?',a:(<>Digital creators upload <code>.ZIP</code>, <code>.PDF</code>, <code>.BLEND</code>, or <code>.GLB</code> archives and license keys into XRPHarbor’s private R2 Vault. Downloads are gated strictly behind authenticated, on-chain verified conditioned <code>EscrowCreate</code> proof with SHA-256 integrity logging. Buyers can also apply store promo codes (such as <code>HARBOR10</code>) at checkout for an instant automatic escrow discount.</>),open:false}
           ].map((f,i) => (
             <details key={i} className="xh-faq" open={f.open}>
               <summary>{f.q}<span className="xh-pm"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M12 5v14M5 12h14"/></svg></span></summary>

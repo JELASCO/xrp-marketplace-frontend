@@ -21,7 +21,7 @@ const STATUS_MAP = {
   cancelled:        {label:'Cancelled', color:'var(--text2)', bg:'var(--border)'},
 };
 const STEPS = ['Awaiting escrow', 'In escrow', 'Delivered', 'Completed'];
-const STEP_IDX = { pending:0, awaiting_payment:0, awaiting_escrow:0, escrow_locked:1, delivered:2, completed:3 };
+const STEP_IDX = { pending:0, awaiting_payment:0, awaiting_escrow:0, escrow_locked:1, in_escrow:1, delivered:2, release_approved:2, refund_approved:2, disputed:2, completed:3 };
 const XRPL_TX = 'https://livenet.xrpl.org/transactions/';
 const shortHash = (h) => h ? h.slice(0,8) + '…' + h.slice(-6) : '';
 const isRealCreatorNote = (val) => Boolean(val && typeof val === 'string' && val.trim() && !/^XRPHARBOR-DELIVERY(-CODE)?-[A-Z0-9-]+$/i.test(val.trim()));
@@ -53,6 +53,24 @@ export default function OrdersPage() {
   const [disputeReason, setDisputeReason] = useState('');
   const [disputeSubmitting, setDisputeSubmitting] = useState(false);
   const [disputeError, setDisputeError] = useState(null);
+  const [noticeToast, setNoticeToast] = useState(null); // { text, tone: 'error' | 'success' | 'info' }
+
+  function showToast(text, tone = 'info') {
+    setNoticeToast({ text, tone });
+  }
+
+  useEffect(() => {
+    if (!noticeToast) return;
+    const t = setTimeout(() => setNoticeToast(null), 7000);
+    return () => clearTimeout(t);
+  }, [noticeToast]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('role') === 'seller') setRole('seller');
+    else if (params.get('role') === 'buyer') setRole('buyer');
+  }, []);
 
   useEffect(() => {
     if (!user) return;
@@ -145,30 +163,55 @@ export default function OrdersPage() {
     api.orders.mine(role).then(setOrders);
   }
 
+  function protectionWindowInfo(order) {
+    const isDigital = order.is_digital !== false;
+    const windowHours = isDigital ? 24 : 72;
+    const anchorIso = isDigital
+      ? (order.buyer_downloaded_at || order.downloaded_at || order.delivered_at || order.escrow_locked_at || order.created_at)
+      : (order.delivered_at || null);
+    if (!anchorIso) {
+      return { isDigital, windowHours, cleared: false, awaitingDelivery: true, secsLeft: null, label: `${windowHours}h after delivery` };
+    }
+    const targetMs = new Date(anchorIso).getTime() + windowHours * 3600 * 1000;
+    if (!Number.isFinite(targetMs)) {
+      return { isDigital, windowHours, cleared: false, awaitingDelivery: false, secsLeft: null, label: `${windowHours}h window` };
+    }
+    const secsLeft = Math.max(0, Math.ceil((targetMs - now) / 1000));
+    if (secsLeft <= 0 || Boolean(order.buyer_confirmed_at)) {
+      return { isDigital, windowHours, cleared: true, awaitingDelivery: false, secsLeft: 0, label: '00:00:00' };
+    }
+    const hrs = Math.floor(secsLeft / 3600);
+    const mins = Math.floor((secsLeft % 3600) / 60);
+    const secs = secsLeft % 60;
+    const label = `${hrs}h ${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}s`;
+    return { isDigital, windowHours, cleared: false, awaitingDelivery: false, secsLeft, label };
+  }
+
   async function handleExtensionSign(walletType, overrideModal = null) {
     const activeModal = overrideModal || xummModal;
     if (!activeModal || !activeModal.orderId) return;
+    const walletLabel = walletType === 'crossmark' ? 'Crossmark' : 'GemWallet';
     setExtError(null);
     setExtSigning(walletType);
     try {
       const isStep1Fee = activeModal.mode === 'commission';
-      const fallbackTxType = activeModal.mode === 'release'
-        ? 'EscrowFinish'
-        : activeModal.mode === 'reclaim'
-        ? 'EscrowCancel'
-        : isStep1Fee
-        ? 'Payment'
-        : 'EscrowCreate';
-      const txjson = activeModal.txjson || {
-        TransactionType: fallbackTxType,
-        ...(fallbackTxType === 'EscrowCreate' ? {
-          Amount: String(Math.round(Number(activeModal.sellerNet || 10) * 1e6)),
-        } : {}),
-      };
+      const txjson = activeModal.txjson;
+      if (!txjson || typeof txjson !== 'object' || !txjson.TransactionType) {
+        const msg = 'Transaction payload (txjson) is missing from the backend. Signing aborted for safety — please close and retry.';
+        setExtError({ message: msg, wallet: walletLabel, notInstalled: false });
+        showToast(msg, 'error');
+        return;
+      }
+      if (txjson.TransactionType === 'EscrowCreate' && (!txjson.Destination || !txjson.Condition || !txjson.CancelAfter)) {
+        const msg = 'Security block: EscrowCreate payload is missing mandatory Destination, Condition, or CancelAfter fields. Signing aborted.';
+        setExtError({ message: msg, wallet: walletLabel, notInstalled: false });
+        showToast(msg, 'error');
+        return;
+      }
       const signedRes = walletType === 'crossmark'
         ? await signAndSubmitWithCrossmark(txjson)
         : await signAndSubmitWithGemWallet(txjson);
-      if (signedRes && signedRes.signed && signedRes.txHash) {
+      if (signedRes && (signedRes.ok || signedRes.signed) && signedRes.txHash) {
         const token = localStorage.getItem('xrpmarket_token');
         if (isStep1Fee) {
           // Step 1/2 completed: mark order as awaiting_escrow, then AUTOMATICALLY launch Step 2/2 (EscrowCreate)!
@@ -363,7 +406,7 @@ export default function OrdersPage() {
         } else if (xummModal.mode === 'pay') {
           setAutoPollStatus('Waiting for EscrowCreate signature on XRPL (auto-syncing every 2s)…');
           const res = await api.orders.escrowStatus(xummModal.orderId, xummModal.uuid || xummModal.escrowUuid).catch(() => null);
-          if (!cancelled && res && ['escrow_locked', 'delivered', 'completed'].includes(res.status)) {
+          if (!cancelled && res && ['escrow_locked', 'delivered', 'release_approved', 'completed'].includes(res.status)) {
             setAutoPollStatus('✓ EscrowCreate validated on XRPL! Unlocking Digital Vault…');
             const targetOrderId = xummModal.orderId;
             setXummModal(null);
@@ -450,35 +493,29 @@ export default function OrdersPage() {
   }
 
   async function handleConfirmSignedEscrow() {
-    if (!xummModal || !xummModal.orderId) {
-      await closeXummModal();
-      return;
-    }
-    try {
-      const isDemoQr = typeof xummModal.qrUrl === 'string' && xummModal.qrUrl.startsWith('data:image/svg+xml');
-      if (isDemoQr) {
-        const token = localStorage.getItem('xrpmarket_token');
-        const txType = xummModal.mode === 'release' ? 'EscrowFinish' : xummModal.mode === 'reclaim' ? 'EscrowCancel' : 'EscrowCreate';
-        await fetch(`/api/orders/${xummModal.orderId}/escrow/webhook`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-          body: JSON.stringify({ signed: true, txType, step: 2 }),
-        }).catch(() => {});
-      }
-    } catch {}
     await closeXummModal();
   }
 
   async function handleConfirm(order) {
     try {
       const result = await api.orders.confirm(order.id);
-      if (result.xumm) {
+      if (result && result.requiresSellerClaim) {
+        showToast(
+          result.message || 'Receipt confirmed! Because the seller wallet has XRPL DepositAuth enabled, payout release is approved and the seller has been notified to claim directly.',
+          'success'
+        );
+        await api.orders.mine(role).then(setOrders);
+        return;
+      }
+      if (result && result.xumm) {
         setExtError(null);
         setXummModal({ qrUrl: result.xumm.qrUrl, deepLink: result.xumm.deepLink, uuid: result.xumm.uuid, txjson: result.txjson || result.xumm.txjson, orderId: order.id, mode: 'release' });
       } else {
         api.orders.mine(role).then(setOrders);
       }
-    } catch(e) { alert(e.message); }
+    } catch(e) {
+      showToast(e.message || 'Could not initiate escrow release', 'error');
+    }
   }
 
   async function handleDeliver(order) {
@@ -578,15 +615,32 @@ export default function OrdersPage() {
         headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       });
       const d = await r.json().catch(() => ({}));
-      if (d && d.xumm) {
-        setXummModal({ qrUrl: d.xumm.qrUrl, deepLink: d.xumm.deepLink, orderId: order.id, mode: 'release' });
-      } else if (r.ok) {
-        await api.orders.mine(role).then(setOrders);
-      } else {
-        await handleClaim(order);
+      if (!r.ok) {
+        showToast(d.error || 'Buyer protection window is still active.', 'error');
+        return;
+      }
+      await api.orders.mine(role).then(setOrders).catch(() => {});
+      if (d.status === 'completed') {
+        showToast('✓ Escrow settled on-chain! Funds have been released to your wallet.', 'success');
+        return;
+      }
+      if (d.xumm) {
+        setExtError(null);
+        setXummModal({
+          qrUrl: d.xumm.qrUrl,
+          deepLink: d.xumm.deepLink,
+          uuid: d.xumm.uuid,
+          txjson: d.txjson || d.xumm.txjson,
+          orderId: order.id,
+          mode: 'release',
+        });
+        return;
+      }
+      if (d.requiresSellerClaim || d.status === 'release_approved') {
+        await handleClaim({ ...order, status: 'release_approved' });
       }
     } catch (e) {
-      alert(e.message || 'Auto-release not available yet');
+      showToast(e.message || 'On-chain release is not available yet', 'error');
     } finally {
       setAutoReleasingId(null);
     }
@@ -609,6 +663,46 @@ export default function OrdersPage() {
 
   return (
     <div style={{maxWidth:680,margin:'0 auto'}}>
+      {noticeToast && (
+        <div
+          role="alert"
+          style={{
+            marginBottom: 14,
+            padding: '11px 14px',
+            borderRadius: 10,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            fontSize: 12.5,
+            fontWeight: 600,
+            background: noticeToast.tone === 'error'
+              ? 'rgba(239,68,68,0.10)'
+              : noticeToast.tone === 'success'
+              ? 'rgba(16,185,129,0.12)'
+              : 'rgba(32,128,245,0.10)',
+            border: noticeToast.tone === 'error'
+              ? '1px solid rgba(239,68,68,0.35)'
+              : noticeToast.tone === 'success'
+              ? '1px solid rgba(16,185,129,0.35)'
+              : '1px solid rgba(32,128,245,0.35)',
+            color: noticeToast.tone === 'error'
+              ? '#dc2626'
+              : noticeToast.tone === 'success'
+              ? '#10b981'
+              : 'var(--accent)',
+          }}
+        >
+          <span>{noticeToast.text}</span>
+          <button
+            type="button"
+            onClick={() => setNoticeToast(null)}
+            style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', fontSize: 15, fontWeight: 700, padding: '0 4px' }}
+          >
+            ×
+          </button>
+        </div>
+      )}
       {xummModal && (
         <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.7)',display:'flex',alignItems:'center',justifyContent:'center',zIndex:200,padding:12,backdropFilter:'blur(4px)'}}
           onClick={e => { if(e.target===e.currentTarget){ closeXummModal(); } }}>
@@ -995,11 +1089,33 @@ export default function OrdersPage() {
                       <button onClick={() => handleReclaim(order)} style={{width:'100%',background:'var(--accent)',color:'#fff',border:'none',borderRadius:8,padding:'10px',fontSize:13,fontWeight:600,cursor:'pointer'}}>Reclaim refund to wallet</button>
                     </div>
                   )}
+                  {order.status==='release_approved' && role==='buyer' && (
+                    <div style={{background:'rgba(16,185,129,0.06)',border:'1px solid rgba(16,185,129,0.2)',borderRadius:8,padding:'12px 14px',marginBottom:8}}>
+                      <div style={{fontSize:13,fontWeight:600,color:'var(--text)',marginBottom:4}}>Escrow release approved</div>
+                      <div style={{fontSize:12,color:'var(--text3)'}}>
+                        {order.has_resolved_dispute
+                          ? 'Support resolved the dispute and approved payout release to the seller.'
+                          : order.buyer_confirmed_at
+                          ? 'You confirmed receipt — awaiting the seller or on-chain relayer to complete EscrowFinish.'
+                          : 'The 24h buyer protection window cleared with no disputes — awaiting final on-chain EscrowFinish settlement.'}
+                      </div>
+                    </div>
+                  )}
                   {order.status==='release_approved' && role==='seller' && (
-                    <div style={{background:'rgba(16,185,129,0.06)',border:'1px solid rgba(16,185,129,0.2)',borderRadius:8,padding:'12px 14px'}}>
-                      <div style={{fontSize:13,fontWeight:600,color:'var(--text)',marginBottom:8}}>Release approved by support</div>
-                      <div style={{fontSize:12,color:'var(--text3)',marginBottom:10}}>The dispute was resolved in your favour. Claim the escrowed {Number(order.seller_receives_xrp||order.total_xrp).toFixed(2)} XRP to your wallet.</div>
-                      <button onClick={() => handleClaim(order)} style={{width:'100%',background:'var(--accent)',color:'#fff',border:'none',borderRadius:8,padding:'10px',fontSize:13,fontWeight:600,cursor:'pointer'}}>Claim funds to wallet</button>
+                    <div style={{background:'rgba(16,185,129,0.06)',border:'1px solid rgba(16,185,129,0.25)',borderRadius:10,padding:'13px 14px'}}>
+                      <div style={{fontSize:13,fontWeight:700,color:'var(--text)',marginBottom:6}}>
+                        {order.has_resolved_dispute
+                          ? '✓ Dispute resolved in your favour — Funds ready for on-chain release'
+                          : order.buyer_confirmed_at
+                          ? '✓ Buyer confirmed receipt — Funds ready for on-chain release'
+                          : `${order.is_digital === false ? '72h' : '24h'} protection window cleared with no disputes — Funds ready for on-chain release`}
+                      </div>
+                      <div style={{fontSize:12,color:'var(--text3)',marginBottom:10,lineHeight:1.45}}>
+                        Sign <code>EscrowFinish</code> in Xaman, Crossmark, or GemWallet to settle the escrowed <b>{Number(order.seller_receives_xrp||order.total_xrp).toFixed(2)} {order.currency || 'XRP'}</b> directly into your wallet on the XRP Ledger.
+                      </div>
+                      <button onClick={() => handleClaim(order)} style={{width:'100%',background:'linear-gradient(135deg,#10b981,#059669)',color:'#fff',border:'none',borderRadius:8,padding:'10px 14px',fontSize:13,fontWeight:700,cursor:'pointer',fontFamily:'inherit'}}>
+                        Release / Claim Funds to Wallet (On-Chain)
+                      </button>
                     </div>
                   )}
                   {order.status==='refunded' && (
@@ -1026,17 +1142,27 @@ export default function OrdersPage() {
                       </div>
                     );
                   })()}
-                  {role==='seller' && (order.status==='escrow_locked'||order.status==='in_escrow'||order.status==='delivered') && (
+                  {role==='seller' && (order.status==='escrow_locked'||order.status==='in_escrow'||order.status==='delivered') && (() => {
+                    const pw = protectionWindowInfo(order);
+                    return (
                     <div style={{background:'rgba(59,130,246,0.06)',border:'1px solid rgba(59,130,246,0.2)',borderRadius:10,padding:'12px 14px',fontSize:13,color:'var(--text2)'}}>
-                      <div style={{fontWeight:700,color:'var(--text)',marginBottom:4}}>💰 Buyer paid — funds secured in XRPL escrow</div>
-                      <div style={{fontSize:12,color:'#10b981',fontWeight:600,marginBottom:8,fontFamily:'monospace'}}>
-                        ⏱️ Auto-Release Protection Window (FinishAfter): Releases automatically after 24h unless disputed
+                      <div style={{fontWeight:700,color:'var(--text)',marginBottom:4}}>💰 Buyer paid — funds secured in conditioned XRPL escrow</div>
+                      <div style={{fontSize:12,color:pw.cleared ? '#10b981' : '#3b82f6',fontWeight:600,marginBottom:8,fontFamily:'monospace'}}>
+                        {pw.cleared
+                          ? `✓ ${pw.windowHours}h Protection Window Cleared (No Disputes) — Ready for on-chain release`
+                          : pw.awaitingDelivery
+                          ? `⏱️ ${pw.windowHours}h Buyer Protection Window starts once marked delivered`
+                          : `⏱️ ${pw.windowHours}h Buyer Protection Window: ${pw.label} remaining`}
                         {(order.downloaded_at || order.buyer_downloaded_at) && ` · ✓ Buyer downloaded vault (${new Date(order.downloaded_at || order.buyer_downloaded_at).toLocaleTimeString()})`}
                       </div>
                       {order.status==='delivered' ? (
-                        <div style={{marginBottom:10}}>You marked this delivered. Waiting for the buyer to confirm receipt or for the FinishAfter window to auto-release {Number(order.seller_receives_xrp||order.total_xrp).toFixed(2)} XRP to your wallet.</div>
+                        <div style={{marginBottom:10}}>
+                          {pw.cleared
+                            ? `The ${pw.windowHours}h buyer protection window has cleared with no disputes. Release or claim ${Number(order.seller_receives_xrp||order.total_xrp).toFixed(2)} ${order.currency || 'XRP'} to your wallet on-chain below.`
+                            : `Delivered — buyer can release payment immediately, or funds approve automatically for on-chain release once the ${pw.windowHours}h protection window clears with no dispute.`}
+                        </div>
                       ) : (<>
-                        <div style={{marginBottom:10}}>Deliver the item to the buyer now, then mark it delivered. Once they confirm receipt (or after FinishAfter), the {Number(order.seller_receives_xrp||order.total_xrp).toFixed(2)} XRP lands in your wallet.</div>
+                        <div style={{marginBottom:10}}>Deliver the item to the buyer, or wait for the buyer to confirm receipt / complete the {pw.windowHours}h protection window to settle {Number(order.seller_receives_xrp||order.total_xrp).toFixed(2)} {order.currency || 'XRP'} on-chain.</div>
                         <button onClick={() => handleDeliver(order)} disabled={delivering===order.id} style={{width:'100%',background:delivering===order.id?'var(--surface2)':'var(--accent)',color:'#fff',border:'none',borderRadius:8,padding:'10px',fontSize:13,fontWeight:600,cursor:delivering===order.id?'default':'pointer',fontFamily:'inherit',marginBottom:8}}>
                           {delivering===order.id ? 'Marking...' : 'Mark as delivered'}
                         </button>
@@ -1044,27 +1170,45 @@ export default function OrdersPage() {
                       <button
                         type="button"
                         onClick={() => handleAutoRelease(order)}
-                        disabled={autoReleasingId === order.id}
-                        style={{width:'100%',background:'rgba(16,185,129,0.12)',color:'#10b981',border:'1px solid rgba(16,185,129,0.35)',borderRadius:8,padding:'9px 12px',fontSize:12.5,fontWeight:700,cursor:'pointer',fontFamily:'inherit'}}
+                        disabled={autoReleasingId === order.id || !pw.cleared}
+                        style={{
+                          width:'100%',
+                          background: pw.cleared ? 'rgba(16,185,129,0.16)' : 'var(--surface2)',
+                          color: pw.cleared ? '#10b981' : 'var(--text3)',
+                          border: pw.cleared ? '1px solid rgba(16,185,129,0.4)' : '1px solid var(--border2)',
+                          borderRadius:8,
+                          padding:'10px 12px',
+                          fontSize:12.5,
+                          fontWeight:700,
+                          cursor:(autoReleasingId === order.id || !pw.cleared) ? 'not-allowed' : 'pointer',
+                          fontFamily:'inherit',
+                        }}
                       >
-                        {autoReleasingId === order.id ? 'Triggering FinishAfter…' : '⚡ Trigger Auto-Release (FinishAfter)'}
+                        {autoReleasingId === order.id
+                          ? 'Settling Escrow On-Chain…'
+                          : pw.cleared
+                          ? '🔓 Release / Claim Funds to Wallet (On-Chain)'
+                          : pw.awaitingDelivery
+                          ? `⏳ Mark Delivered to Start ${pw.windowHours}h Protection Window`
+                          : `⏳ ${pw.windowHours}h Protection Window Active (${pw.label} left)`}
                       </button>
                     </div>
-                  )}
+                    );
+                  })()}
                   {role==='seller' && order.status==='pending' && (
                     <div style={{background:'var(--surface2)',border:'1px solid var(--border)',borderRadius:8,padding:'12px 14px',fontSize:13,color:'var(--text3)'}}>Waiting for the buyer to lock payment in escrow.</div>
                   )}
                   {role==='seller' && order.status==='completed' && (
                     <div style={{fontSize:12,color:'var(--text3)',marginTop:4,textAlign:'center'}}>Funds released to your wallet 🎉</div>
                   )}
-                  {role==='buyer' && ['escrow_locked','delivered','completed'].includes(order.status) && Boolean(order.escrow_tx_hash) && (
+                  {role==='buyer' && ['escrow_locked','delivered','release_approved','completed'].includes(order.status) && Boolean(order.escrow_tx_hash) && (
                     <div style={{marginTop:12,background:'rgba(32,128,245,0.06)',border:'1px solid rgba(32,128,245,0.28)',borderRadius:10,padding:14}}>
                       <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',flexWrap:'wrap',gap:8,marginBottom:8}}>
                         <div style={{fontSize:13,fontWeight:700,color:'var(--text)',display:'flex',alignItems:'center',gap:6}}>
                           <span>🔐 Encrypted Creator Asset Vault</span>
                         </div>
                         <span style={{fontSize:11,fontFamily:'monospace',color:'#10b981',fontWeight:600}}>
-                          ⏱️ Auto-Release Protection Window: Releases automatically after 24h unless disputed
+                          ⏱️ 24h Buyer Protection Window: Release anytime or report corrupted files within 24h
                         </span>
                       </div>
                       <button

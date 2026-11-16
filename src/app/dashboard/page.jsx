@@ -141,13 +141,15 @@ export default function DashboardPage() {
   const walletShort = wallet ? wallet.slice(0,5) + '…' + wallet.slice(-4) : '';
 
   const isAdmin = Boolean(user && (user.role === 'admin' || user.is_admin || user.isAdmin));
+  const claimableSellerOrders = orders.filter(o => o.role==='seller' && o.status==='release_approved');
+  const claimableXrpTotal = claimableSellerOrders.reduce((a,o) => a + Number(o.seller_receives_xrp || o.total_xrp || 0), 0);
   const toDeliver = orders.filter(o => o.role==='seller' && (o.status==='escrow_locked'||o.status==='in_escrow')).length;
   const toConfirm = orders.filter(o => o.role==='buyer' && o.status==='delivered').length;
   const disputes = Math.max(
     orders.filter(o => o.status==='disputed').length,
     stats && stats.openDisputes ? Number(stats.openDisputes) : 0
   );
-  const attention = toDeliver + toConfirm + disputes;
+  const attention = toDeliver + toConfirm + disputes + claimableSellerOrders.length;
 
   // Private Pro Store & Seller Analytics computation
   const storeHandle = (myStore && myStore.handle) ? myStore.handle : (user.username || 'store');
@@ -334,10 +336,58 @@ export default function DashboardPage() {
         </div>
       )}
 
+      {claimableSellerOrders.length > 0 && (
+        <div
+          style={{
+            background: 'linear-gradient(135deg, rgba(16,185,129,0.14) 0%, rgba(32,128,245,0.10) 100%)',
+            border: '1.5px solid rgba(16,185,129,0.45)',
+            borderRadius: 14,
+            padding: '14px 18px',
+            marginBottom: 16,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 14,
+            flexWrap: 'wrap',
+            boxShadow: '0 8px 24px -10px rgba(16,185,129,0.28)',
+          }}
+        >
+          <div style={{ minWidth: 0, flex: '1 1 260px' }}>
+            <div style={{ fontSize: 13.5, fontWeight: 800, color: 'var(--text)', marginBottom: 3 }}>
+              🔓 {claimableSellerOrders.length} Escrow Payout{claimableSellerOrders.length > 1 ? 's' : ''} Approved ({fmt(claimableXrpTotal)} XRP) — Ready for On-Chain Settlement
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--text2)', lineHeight: 1.45 }}>
+              The buyer protection window has cleared (or receipt was confirmed). Open your sales order and sign <code>EscrowFinish</code> to claim funds directly into your XRPL wallet.
+            </div>
+          </div>
+          <Link
+            href={`/orders?role=seller&order=${claimableSellerOrders[0].id}`}
+            style={{
+              background: 'linear-gradient(135deg, #10b981, #059669)',
+              color: '#fff',
+              textDecoration: 'none',
+              padding: '10px 18px',
+              borderRadius: 10,
+              fontSize: 13,
+              fontWeight: 700,
+              whiteSpace: 'nowrap',
+              boxShadow: '0 4px 12px rgba(16,185,129,0.32)',
+            }}
+          >
+            Claim Funds to Wallet →
+          </Link>
+        </div>
+      )}
+
       <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:9,flexWrap:'wrap',marginBottom:16}}>
         <div style={{display:'flex',alignItems:'center',gap:9,flexWrap:'wrap'}}>
           <span style={{fontSize:12,color:'var(--text2)',fontWeight:600}}>Needs attention</span>
-          {toDeliver>0 && <Link href="/orders" style={pillLink('#9a6a07','rgba(245,158,11,0.13)')}>{toDeliver} to deliver</Link>}
+          {claimableSellerOrders.length>0 && (
+            <Link href={`/orders?role=seller&order=${claimableSellerOrders[0].id}`} style={pillLink('#059669','rgba(16,185,129,0.16)')}>
+              {claimableSellerOrders.length} ready to claim →
+            </Link>
+          )}
+          {toDeliver>0 && <Link href="/orders?role=seller" style={pillLink('#9a6a07','rgba(245,158,11,0.13)')}>{toDeliver} to deliver</Link>}
           {toConfirm>0 && <Link href="/orders" style={pillLink('#185fa5','rgba(59,130,246,0.12)')}>{toConfirm} to confirm</Link>}
           {disputes>0 && (
             <Link href={isAdmin ? '/admin?tab=escrows' : '/orders'} style={pillLink('#a32d2d','rgba(220,38,38,0.10)')}>

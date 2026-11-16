@@ -17,12 +17,16 @@ dist/
 # Environment & Secrets (never commit real secrets)
 .env
 .env.*
+.env*
 !.env.example
 *.pem
 *.key
 *.seed
+*.secret
 *.p12
 *.pfx
+*RAILWAY_KEYS*
+pre-f01-f07-snapshot/
 
 # Debug & Logs
 *.log

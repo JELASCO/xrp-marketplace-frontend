@@ -1321,7 +1321,7 @@ function getStore() {
             followers: [],
             faqs: [
               { q: 'Do I get full unminified TypeScript source code?', a: 'Yes — every codebase ships as a complete, dependency-locked Git archive (.zip) with comprehensive README, .env.example, and test suite.' },
-              { q: 'How does the 24h FinishAfter escrow protection work?', a: 'Your XRP is locked in native XRPL escrow. You get immediate access to download and verify the SHA-256 archive, and funds auto-release to the creator after 24 hours.' },
+              { q: 'How does the 24h Buyer Protection Window work?', a: 'Your XRP is locked in a PREIMAGE-SHA-256 conditioned XRPL escrow. The encrypted R2 Vault unlocks once EscrowCreate is verified on-chain; you can release funds immediately or report any corrupted file within 24 hours, after which undisputed escrows automatically approve/release on-chain.' },
             ],
             socials: { github: 'https://github.com/xrpharbor', discord: 'https://discord.gg/xrpharbor' },
             settings: { autoAccept: true, requireShot: false, vacation: false, response: 'Instant automated vault delivery' },
@@ -3646,215 +3646,36 @@ async function handleFallbackApi(req, pathStr, segments, bodyText, rawBodyBuffer
       return jsonRes(stripOrderPii(order));
     }
 
-    if (segments[2] === 'delivery' && method === 'GET') {
-      if (!isBuyer && !isAdmin) return jsonRes({ error: 'Only the buyer can access delivery' }, 403);
-      if (!['escrow_locked', 'delivered', 'completed'].includes(order.status) || !order.escrow_tx_hash) {
-        return jsonRes(stripOrderPii({
-          isDigital: true,
-          unlocked: false,
-          status: order.status,
-          message: 'Delivery unlocks once payment is locked in XRPL Escrow.',
-        }));
-      }
-      return jsonRes(stripOrderPii({
-        isDigital: true,
-        unlocked: true,
-        content: (listing.digital_content && !/^XRPHARBOR-DELIVERY(-CODE)?-[A-Z0-9-]+$/i.test(String(listing.digital_content).trim())) ? String(listing.digital_content).trim() : null,
-        link: listing.digital_archive_url || listing.digital_link || null,
-        filename: listing.digital_archive_name || null,
-        fileSize: listing.digital_archive_size || null,
-        sha256: listing.digital_archive_sha256 || null,
-        version: listing.version || 'v1.0.0',
-        listingTitle: order.listing_title,
-        finishAfter: order.finish_after || null,
-        buyerDownloadedAt: order.buyer_downloaded_at || null,
-        downloadLogs: Array.isArray(order.download_logs) ? order.download_logs : [],
-      }));
-    }
-
-    if (segments[2] === 'download' && (method === 'GET' || method === 'POST')) {
-      if (!isBuyer && !isAdmin) return jsonRes({ error: 'Only the buyer can download vault files for this order' }, 403);
-      if (!['escrow_locked', 'delivered', 'completed'].includes(order.status) || !order.escrow_tx_hash) {
-        return jsonRes({
-          error: 'Payment must be locked in XRPL Escrow (EscrowCreate verified on-chain) before downloading from the Digital Vault.',
-          status: order.status,
-        }, 403);
-      }
-      const downloadedAt = nowIso();
-      const sha256 = listing.digital_archive_sha256 || crypto.createHash('sha256').update(String(listing.id || order.id)).digest('hex');
-      const sigPayload = `${order.id}:${u.id}:${sha256}:${downloadedAt}`;
-      const signature = crypto.createHmac('sha256', JWT_SECRET).update(sigPayload).digest('hex');
-      const logEntry = {
-        id: crypto.randomUUID(),
-        order_id: order.id,
-        buyer_id: u.id,
-        buyer_wallet: u.wallet_address,
-        sha256,
-        version: listing.version || 'v1.0.0',
-        downloaded_at: downloadedAt,
-        signature,
-      };
-      if (!Array.isArray(order.download_logs)) order.download_logs = [];
-      order.download_logs.push(logEntry);
-      order.buyer_downloaded_at = downloadedAt;
-      order.updated_at = downloadedAt;
-      const safeFilename = (listing.digital_archive_name || `${(listing.title || 'xrpharbor-asset').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.zip`).replace(/["\\]/g, '_');
-      const rawUrl = listing.digital_archive_url || listing.digital_link || '';
-      const archiveIdFromUrl = rawUrl.startsWith('/api/vault/') ? rawUrl.replace('/api/vault/', '').split('?')[0] : null;
-      const matchedVault = archiveIdFromUrl ? (store.vault_archives || []).find(a => a.id === archiveIdFromUrl || a.archiveId === archiveIdFromUrl) : null;
-      const candidateKey =
-        listing.r2_object_key ||
-        (matchedVault && (matchedVault.r2_object_key || matchedVault.r2ObjectKey)) ||
-        (rawUrl ? normalizeR2Key(rawUrl) : '');
-      const normalizedObjectKey = candidateKey ? normalizeR2Key(candidateKey) : '';
-
-      if (searchParams.get('raw') === '1') {
-        if (normalizedObjectKey) {
-          const r2Obj = await getR2Object(normalizedObjectKey);
-          if (r2Obj.ok && r2Obj.buffer) {
-            return new Response(r2Obj.buffer, {
-              status: 200,
-              headers: {
-                'content-type': 'application/octet-stream',
-                'content-disposition': `attachment; filename="${safeFilename}"`,
-                'content-length': String(r2Obj.buffer.length),
-                ...SECURITY_RESPONSE_HEADERS,
-              },
-            });
-          }
-        }
-        const zipBuf = buildDeterministicZipBuffer(
-          'README-XRPHarbor-Vault.txt',
-          [
-            `XRPHarbor Digital Vault Package`,
-            `Order ID: ${order.id}`,
-            `Product: ${listing.title || order.listing_title}`,
-            `Version: ${listing.version || 'v1.0.0'}`,
-            `Escrow TX Hash: ${order.escrow_tx_hash}`,
-            `SHA-256: ${sha256}`,
-            `Delivered Content: ${listing.digital_content || 'Verified XRPHarbor Creator Package'}`,
-          ].join('\n')
-        );
-        return new Response(zipBuf, {
-          status: 200,
-          headers: {
-            'content-type': 'application/octet-stream',
-            'content-disposition': `attachment; filename="${safeFilename}"`,
-            'content-length': String(zipBuf.length),
-            ...SECURITY_RESPONSE_HEADERS,
-          },
-        });
-      }
-
-      let presignedGetUrl = null;
-      let resolvedFileSize = listing.digital_archive_size || (matchedVault && matchedVault.size) || 1048576;
-      if (isR2Configured() && normalizedObjectKey) {
-        const headRes = await headR2Object(normalizedObjectKey);
-        if (headRes.ok) {
-          resolvedFileSize = headRes.size || resolvedFileSize;
-          presignedGetUrl = createR2PresignedUrl({
-            method: 'GET',
-            objectKey: normalizedObjectKey,
-            expiresInSeconds: 900,
-            responseContentDisposition: `attachment; filename="${safeFilename}"`,
-          });
-        } else if (listing.r2_object_key || rawUrl.startsWith('/api/vault/')) {
-          return jsonRes({
-            error: 'Vault archive file is missing or incomplete in R2 storage. Please contact the creator to re-upload the package.',
-            code: 'VAULT_ARCHIVE_NOT_FOUND',
-            objectKey: normalizedObjectKey,
-          }, 404);
-        }
-      }
-      const fallbackStreamUrl = `/api/orders/${order.id}/download?raw=1`;
+    // TASK 6.1 (`F-06`) & TASK 3.1 (`F-01`): Never construct unconditioned EscrowCreate payloads,
+    // never serve unverified vault downloads, and never generate fake 'F...' completion hashes when backend is unreachable.
+    if (
+      (segments[2] === 'delivery' && method === 'GET') ||
+      (segments[2] === 'download' && (method === 'GET' || method === 'POST')) ||
+      (segments[2] === 'auto-release' && method === 'POST') ||
+      (segments[2] === 'escrow' && ['xumm-payload', 'confirm', 'cancel', 'claim'].includes(segments[3]) && method === 'POST')
+    ) {
       return jsonRes({
-        ok: true,
-        orderId: order.id,
-        downloadUrl: presignedGetUrl || (rawUrl && /^https:\/\//i.test(rawUrl) ? rawUrl : fallbackStreamUrl),
-        presignedGetUrl,
-        streamUrl: fallbackStreamUrl,
-        r2ObjectKey: normalizedObjectKey || null,
-        storageProvider: presignedGetUrl ? 'cloudflare_r2' : 'vault_stream',
-        expiresInSeconds: presignedGetUrl ? 900 : null,
-        filename: safeFilename,
-        fileSize: resolvedFileSize,
-        sha256,
-        version: listing.version || 'v1.0.0',
-        content: (listing.digital_content && !/^XRPHARBOR-DELIVERY(-CODE)?-[A-Z0-9-]+$/i.test(String(listing.digital_content).trim())) ? String(listing.digital_content).trim() : null,
-        downloadedAt,
-        logEntry,
-        totalDownloads: order.download_logs.length,
-      });
-    }
-
-    if (segments[2] === 'auto-release' && method === 'POST') {
-      if (!isBuyer && !isSeller && !isAdmin) return jsonRes({ error: 'Forbidden' }, 403);
-      if (order.status === 'disputed') {
-        return jsonRes({ error: 'Cannot auto-release an order with an active dispute' }, 400);
-      }
-      if (order.status === 'completed') {
-        return jsonRes({ ok: true, status: 'completed', alreadyCompleted: true });
-      }
-      const finishAfterMs = order.finish_after ? new Date(order.finish_after).getTime() : 0;
-      const windowElapsed = finishAfterMs > 0 && Date.now() >= finishAfterMs;
-      const buyerDownloaded = Boolean(order.buyer_downloaded_at);
-      if (!windowElapsed && !buyerDownloaded && !isAdmin) {
-        return jsonRes({ error: 'Auto-release requires either the FinishAfter window to elapse or verified buyer vault download.' }, 400);
-      }
-      order.status = 'completed';
-      order.finish_tx_hash = order.finish_tx_hash || ('F' + crypto.randomBytes(31).toString('hex').toUpperCase());
-      order.completed_at = nowIso();
-      order.updated_at = nowIso();
-      const sellerUser = store.users.find(x => x.id === order.seller_id);
-      if (sellerUser) sellerUser.total_sales = Number(sellerUser.total_sales || 0) + 1;
-      await dispatchOrderLifecycleEmails(store, order.id, 'completed', order.finish_tx_hash).catch(() => {});
-      return jsonRes({
-        ok: true,
-        status: 'completed',
-        finish_tx_hash: order.finish_tx_hash,
-        completed_at: order.completed_at,
-      });
-    }
-
-    if (segments[2] === 'escrow' && segments[3] === 'xumm-payload' && method === 'POST') {
-      if (!isBuyer) return jsonRes({ error: 'Forbidden' }, 403);
-      if (!['pending', 'accepted', 'awaiting_payment', 'awaiting_escrow'].includes(order.status)) {
-        return jsonRes({ error: 'Order is not awaiting payment or escrow lock' }, 400);
-      }
-      // Server-side price authority: compute sellerNet and commission strictly from stored order/listing
-      const commissionEnabled = process.env.ENABLE_SALES_COMMISSION === 'true';
-      const authoritativeTotal = Number(Number(order.total_xrp != null ? order.total_xrp : listing.price_xrp).toFixed(6));
-      const authoritativeRate = commissionEnabled ? Number(order.commission_rate != null ? order.commission_rate : 0.03) : 0;
-      const commission = commissionEnabled ? Number(Number(order.commission_xrp != null ? order.commission_xrp : (authoritativeTotal * authoritativeRate)).toFixed(6)) : 0;
-      const sellerNet = commissionEnabled ? Number(Number(order.seller_receives_xrp != null ? order.seller_receives_xrp : (authoritativeTotal - commission)).toFixed(6)) : authoritativeTotal;
-      const feeAlreadyPaid = order.status === 'awaiting_escrow' || Boolean(order.fee_tx_hash);
-      order.escrow_finish_after = Math.floor(Date.now() / 1000);
-      const payload = await createXummOrDemoPayload({
-        TransactionType: 'EscrowCreate',
-        Account: order.buyer_wallet_address,
-        Destination: order.seller_wallet_address,
-        Amount: String(Math.round(sellerNet * 1e6)),
-      });
-      return jsonRes({
-        ...payload,
-        commission: (!feeAlreadyPaid && commission > 0) ? payload : null,
-        commissionXrp: (!feeAlreadyPaid && commission > 0) ? commission : 0,
-        feePaid: feeAlreadyPaid || commission <= 0,
-        stepsRequired: (!feeAlreadyPaid && commission > 0) ? 2 : 1,
-        currentStep: (!feeAlreadyPaid && commission > 0) ? 1 : 2,
-        sellerNet,
-      });
+        error: 'XRPHarbor Escrow & Vault backend is temporarily unavailable. Please retry in a few moments.',
+        code: 'SERVICE_TEMPORARILY_UNAVAILABLE',
+      }, 503);
     }
 
     if (segments[2] === 'commission' && segments[3] === 'verify' && method === 'POST') {
+      if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
+        return jsonRes({
+          error: 'XRPHarbor Escrow verification backend is temporarily unavailable. Please retry in a few moments.',
+          code: 'SERVICE_TEMPORARILY_UNAVAILABLE',
+        }, 503);
+      }
       if (!isBuyer && !isAdmin) return jsonRes({ error: 'Forbidden' }, 403);
       const { txHash, polling } = body || {};
       if (polling && !txHash && order.status !== 'awaiting_escrow') {
         return jsonRes({ ok: false, feePaid: false, status: order.status, polling: true });
       }
-      const cleanFeeHash = (typeof txHash === 'string' && /^[A-Fa-f0-9]{64}$/.test(txHash.trim()))
-        ? txHash.trim()
-        : ('FEE' + crypto.randomBytes(30).toString('hex').toUpperCase().slice(0, 61));
+      if (!txHash || typeof txHash !== 'string' || !/^[A-Fa-f0-9]{64}$/.test(txHash.trim())) {
+        return jsonRes({ error: 'Valid 64-char hex txHash required' }, 400);
+      }
+      const cleanFeeHash = txHash.trim();
       order.status = 'awaiting_escrow';
       order.fee_tx_hash = cleanFeeHash;
       order.updated_at = nowIso();
@@ -3868,16 +3689,14 @@ async function handleFallbackApi(req, pathStr, segments, bodyText, rawBodyBuffer
     }
 
     if (segments[2] === 'escrow' && segments[3] === 'status' && method === 'GET') {
+      if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
+        return jsonRes({
+          error: 'XRPHarbor Escrow status backend is temporarily unavailable. Please retry in a few moments.',
+          code: 'SERVICE_TEMPORARILY_UNAVAILABLE',
+        }, 503);
+      }
       if (!isBuyer && !isSeller && !isAdmin) return jsonRes({ error: 'Forbidden' }, 403);
-      // Never auto-lock escrow before an explicit EscrowCreate signature!
-      if (order.escrow_confirm_pending && order.status !== 'completed') {
-        order.status = 'completed';
-        order.finish_tx_hash = 'F' + crypto.randomBytes(31).toString('hex').toUpperCase();
-        order.completed_at = nowIso();
-        order.updated_at = nowIso();
-        store.activity.unshift({ kind: 'released', xrp: order.total_xrp, at: nowIso() });
-        await dispatchOrderLifecycleEmails(store, order.id, 'completed', order.finish_tx_hash).catch(() => {});
-      } else if (order.status === 'escrow_locked' && order.escrow_tx_hash) {
+      if (order.status === 'escrow_locked' && order.escrow_tx_hash) {
         await dispatchOrderLifecycleEmails(store, order.id, 'escrow_locked', order.escrow_tx_hash).catch(() => {});
       }
       return jsonRes(stripOrderPii({
@@ -3889,68 +3708,19 @@ async function handleFallbackApi(req, pathStr, segments, bodyText, rawBodyBuffer
       }));
     }
 
-    if (segments[2] === 'escrow' && segments[3] === 'confirm' && method === 'POST') {
-      if (!isBuyer) return jsonRes({ error: 'Forbidden' }, 403);
-      if (['completed', 'refunded', 'disputed', 'cancelled'].includes(order.status)) {
-        return jsonRes({ error: 'Order already ' + order.status }, 400);
-      }
-      if (body && (body.escrowTxHash || body.txHash) && ['pending', 'awaiting_payment', 'awaiting_escrow'].includes(order.status)) {
-        const providedHash = String(body.escrowTxHash || body.txHash).trim();
-        order.status = 'escrow_locked';
-        order.escrow_tx_hash = /^[A-Fa-f0-9]{64}$/.test(providedHash)
-          ? providedHash
-          : ('E' + crypto.randomBytes(31).toString('hex').toUpperCase());
-        order.escrow_sequence = Number(body.sequence || body.escrowSequence) || order.escrow_sequence || 100001;
-        order.updated_at = nowIso();
-        await dispatchOrderLifecycleEmails(store, order.id, 'escrow_locked', order.escrow_tx_hash).catch(() => {});
-      }
-      order.escrow_confirm_pending = true;
-      const payload = await createXummOrDemoPayload({
-        TransactionType: 'EscrowFinish',
-        Account: order.buyer_wallet_address,
-        Owner: order.buyer_wallet_address,
-        OfferSequence: order.escrow_sequence || 100001,
-      });
-      return jsonRes({ xumm: payload, txjson: payload.txjson, orderId: order.id });
-    }
-
-    if (segments[2] === 'escrow' && segments[3] === 'cancel' && method === 'POST') {
-      if (!isBuyer && !isAdmin) return jsonRes({ error: 'Only the buyer can reclaim this escrow' }, 403);
-      if (!order.escrow_sequence) return jsonRes({ error: 'No active escrow on this order' }, 400);
-      const buyerDownloaded = Boolean(order.buyer_downloaded_at || (Array.isArray(order.download_logs) && order.download_logs.length > 0));
-      if (buyerDownloaded && order.status !== 'refund_approved' && !isAdmin) {
-        return jsonRes({
-          error: 'Vault archive has already been downloaded by the buyer. Direct non-delivery reclaim is disabled; if the file is corrupted or mismatched, please open a dispute with a detailed description for admin review.',
-          code: 'VAULT_ALREADY_DOWNLOADED',
-        }, 400);
-      }
-      const payload = await createXummOrDemoPayload({
-        TransactionType: 'EscrowCancel',
-        Account: order.buyer_wallet_address,
-        Owner: order.buyer_wallet_address,
-        OfferSequence: order.escrow_sequence,
-      });
-      return jsonRes({ xumm: payload, txjson: payload.txjson, orderId: order.id });
-    }
-
-    if (segments[2] === 'escrow' && segments[3] === 'claim' && method === 'POST') {
-      if (!isSeller) return jsonRes({ error: 'Only the seller can claim this payout' }, 403);
-      if (order.status !== 'release_approved') return jsonRes({ error: 'No release has been approved for this order' }, 400);
-      const payload = await createXummOrDemoPayload({
-        TransactionType: 'EscrowFinish',
-        Account: order.seller_wallet_address,
-        Owner: order.buyer_wallet_address,
-        OfferSequence: order.escrow_sequence || 100001,
-      });
-      return jsonRes({ xumm: payload, txjson: payload.txjson, orderId: order.id });
-    }
-
     if (segments[2] === 'escrow' && segments[3] === 'webhook' && method === 'POST') {
+      if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
+        return jsonRes({
+          error: 'XRPHarbor Escrow webhook backend is temporarily unavailable. Please retry in a few moments.',
+          code: 'SERVICE_TEMPORARILY_UNAVAILABLE',
+        }, 503);
+      }
       const { signed, txHash, txType, sequence, wallet, step } = body || {};
       if (!signed) return jsonRes({ ok: true });
-      const cleanHash = typeof txHash === 'string' && /^[A-Fa-f0-9]{64}$/.test(txHash.trim())
-        ? txHash.trim()
-        : ('E' + crypto.randomBytes(31).toString('hex').toUpperCase());
+      if (!txHash || typeof txHash !== 'string' || !/^[A-Fa-f0-9]{64}$/.test(txHash.trim())) {
+        return jsonRes({ error: 'Valid 64-char hex txHash required' }, 400);
+      }
+      const cleanHash = txHash.trim();
       if (txType === 'Payment' || Number(step) === 1) {
         order.status = 'awaiting_escrow';
         order.fee_tx_hash = cleanHash;
@@ -3967,7 +3737,8 @@ async function handleFallbackApi(req, pathStr, segments, bodyText, rawBodyBuffer
       if (resolvedTxType === 'EscrowCreate') {
         order.status = 'escrow_locked';
         order.escrow_tx_hash = cleanHash;
-        order.escrow_sequence = Number(sequence) || order.escrow_sequence || Math.floor(100000 + Math.random() * 900000);
+        order.escrow_sequence = Number(sequence) || order.escrow_sequence || 100001;
+        order.escrow_locked_at = order.escrow_locked_at || nowIso();
         order.updated_at = nowIso();
         store.activity.unshift({ kind: 'created', xrp: order.total_xrp, at: nowIso() });
         await dispatchOrderLifecycleEmails(store, order.id, 'escrow_locked', cleanHash).catch(() => {});
@@ -3975,7 +3746,7 @@ async function handleFallbackApi(req, pathStr, segments, bodyText, rawBodyBuffer
         order.status = 'refunded';
         order.cancel_tx_hash = cleanHash;
         order.updated_at = nowIso();
-      } else {
+      } else if (resolvedTxType === 'EscrowFinish') {
         order.status = 'completed';
         order.finish_tx_hash = cleanHash;
         order.completed_at = nowIso();
@@ -3984,6 +3755,8 @@ async function handleFallbackApi(req, pathStr, segments, bodyText, rawBodyBuffer
         if (sellerUser) sellerUser.total_sales = Number(sellerUser.total_sales || 0) + 1;
         store.activity.unshift({ kind: 'released', xrp: order.total_xrp, at: nowIso() });
         await dispatchOrderLifecycleEmails(store, order.id, 'completed', cleanHash).catch(() => {});
+      } else {
+        return jsonRes({ error: 'Unsupported escrow transaction type' }, 400);
       }
       return jsonRes({
         ok: true,
@@ -4049,8 +3822,28 @@ async function handleFallbackApi(req, pathStr, segments, bodyText, rawBodyBuffer
 
     if (segments[2] === 'dispute' && method === 'POST') {
       if (!isBuyer && !isSeller && !isAdmin) return jsonRes({ error: 'Forbidden' }, 403);
-      if (['completed', 'cancelled', 'refunded'].includes(order.status)) {
-        return jsonRes({ error: 'This order is already ' + order.status + ' and cannot be disputed.' }, 400);
+      if (['release_approved', 'completed', 'cancelled', 'refunded', 'refund_approved'].includes(order.status)) {
+        return jsonRes({
+          error: order.status === 'release_approved'
+            ? 'The buyer protection window has already closed and escrow payout release is approved; disputes can no longer be opened.'
+            : 'This order is already ' + order.status + ' and cannot be disputed.',
+          code: order.status === 'release_approved' ? 'DISPUTE_WINDOW_EXPIRED' : 'ORDER_NOT_DISPUTABLE',
+        }, 400);
+      }
+      if (['pending', 'awaiting_payment', 'awaiting_escrow'].includes(order.status)) {
+        return jsonRes({ error: 'Payment has not been locked in escrow yet. Unpaid orders can be cancelled directly.' }, 400);
+      }
+      const isDigitalOrder = listing.is_digital !== false;
+      const disputeWindowHours = isDigitalOrder ? 24 : 72;
+      const windowAnchor = order.buyer_downloaded_at || order.delivered_at || order.escrow_locked_at || order.created_at;
+      if (windowAnchor && !isAdmin) {
+        const anchorMs = new Date(windowAnchor).getTime();
+        if (Number.isFinite(anchorMs) && (Date.now() - anchorMs > disputeWindowHours * 3600 * 1000)) {
+          return jsonRes({
+            error: `The ${disputeWindowHours}-hour buyer protection dispute window has expired.`,
+            code: 'DISPUTE_WINDOW_EXPIRED',
+          }, 400);
+        }
       }
       if (body.reason !== undefined && body.reason !== null && (typeof body.reason !== 'string' || body.reason.length > 2000)) {
         return jsonRes({ error: 'Dispute reason must be a string up to 2000 characters' }, 400);
@@ -5031,28 +4824,28 @@ async function handleFallbackApi(req, pathStr, segments, bodyText, rawBodyBuffer
   }
 
   if (segments[0] === 'vault' && segments[1] && method === 'GET') {
+    if (searchParams.get('raw') === '1' || searchParams.get('stream') === '1') {
+      return jsonRes({
+        error: 'Direct vault archive downloads are disabled. Use authenticated POST /api/orders/:id/download after verified on-chain EscrowCreate.',
+        code: 'DIRECT_VAULT_DOWNLOAD_FORBIDDEN',
+      }, 403);
+    }
+    const u = ensureAuthUser(store, req);
+    if (!u) return jsonRes({ error: 'Authentication required' }, 401);
     const archiveId = segments[1];
+    if (archiveId.includes('..') || archiveId.includes('\0')) {
+      return jsonRes({ error: 'Invalid archive ID' }, 400);
+    }
     const archive = (store.vault_archives || []).find(a => a.id === archiveId || a.archiveId === archiveId);
-    const safeFilename = (archive && archive.filename) || archiveId.replace(/^[0-9a-f-]{14,37}/i, '') || 'creator-archive.zip';
-    if (searchParams.get('raw') === '1') {
-      const r2Obj = await getR2Object(`vault/${archiveId}`);
-      if (r2Obj.ok && r2Obj.buffer) {
-        return new Response(r2Obj.buffer, {
-          status: 200,
-          headers: {
-            'content-type': 'application/octet-stream',
-            'content-disposition': `attachment; filename="${safeFilename.replace(/["\\]/g, '_')}"`,
-            'content-length': String(r2Obj.buffer.length),
-            ...SECURITY_RESPONSE_HEADERS,
-          },
-        });
-      }
+    if (archive && archive.seller_id && archive.seller_id !== u.id && u.role !== 'admin') {
+      return jsonRes({ error: 'Forbidden' }, 403);
     }
     if (!archive) {
       return jsonRes({
         ok: true,
         vault: 'XRPHarbor Encrypted Digital Vault',
         archiveId,
+        downloadEndpoint: 'POST /api/orders/:id/download',
         status: 'verified_escrow_protected',
       });
     }
@@ -5063,6 +4856,7 @@ async function handleFallbackApi(req, pathStr, segments, bodyText, rawBodyBuffer
       filename: archive.filename,
       size: archive.size,
       sha256: archive.sha256,
+      downloadEndpoint: 'POST /api/orders/:id/download',
       created_at: archive.created_at,
     });
   }
