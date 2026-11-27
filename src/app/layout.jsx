@@ -3,11 +3,20 @@ import Navbar from '../components/Navbar';
 import Providers from '../components/Providers';
 import ToastHost from '../components/ToastHost';
 import ConfirmHost from '../components/ConfirmHost';
+import MaintenanceScreen from '../components/MaintenanceScreen';
+
+// Maintenance mode is enabled by default for this live upgrade deployment.
+// Set NEXT_PUBLIC_MAINTENANCE_MODE=false in Vercel Environment Variables to reopen the marketplace without code edits.
+const MAINTENANCE_MODE = process.env.NEXT_PUBLIC_MAINTENANCE_MODE !== 'false';
 
 const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || 'https://xrpharbor.com';
 const SITE_NAME = 'XRPHarbor';
-const TITLE = 'XRPHarbor - The Creator Marketplace on the XRP Ledger';
-const DESCRIPTION = 'The creator marketplace on the XRP Ledger. Buy and sell 3D models, shaders, UI kits, templates, indie tools, audio, and digital assets with 0% fees and on-chain XRPL escrow.';
+const TITLE = MAINTENANCE_MODE
+  ? 'XRPHarbor — Upgrading the Harbor'
+  : 'XRPHarbor - The Creator Marketplace on the XRP Ledger';
+const DESCRIPTION = MAINTENANCE_MODE
+  ? 'XRPHarbor is currently docked for our V2 upgrade. All on-chain XRP & RLUSD escrows remain 100% safe on the XRP Ledger.'
+  : 'The creator marketplace on the XRP Ledger. Buy and sell 3D models, shaders, UI kits, templates, indie tools, audio, and digital assets with 0% fees and on-chain XRPL escrow.';
 
 export const metadata = {
   metadataBase: new URL(SITE_URL),
@@ -40,20 +49,32 @@ export const metadata = {
 };
 
 export const viewport = {
-  themeColor: 'var(--bg)',
+  themeColor: MAINTENANCE_MODE ? '#FDF9E2' : '#060911',
   width: 'device-width',
   initialScale: 1,
   maximumScale: 5,
 };
 
 export default function RootLayout({ children }) {
+  if (MAINTENANCE_MODE) {
+    return (
+      <html lang="en">
+        <body style={{ margin: 0, padding: 0, background: '#FDF9E2', color: '#18181B' }}>
+          <MaintenanceScreen />
+        </body>
+      </html>
+    );
+  }
+
   return (
-    <html lang="en">
-      <body style={{ margin: 0, padding: 0, background: 'var(--bg)', color: 'var(--text)', fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", sans-serif' }}>
+    <html lang="en" data-theme="dark">
+      <body style={{ margin: 0, padding: 0, background: 'var(--bg)', color: 'var(--text)' }}>
         <script dangerouslySetInnerHTML={{ __html: "try{var t=localStorage.getItem('xrph-theme');if(t==='dark'||t==='light')document.documentElement.setAttribute('data-theme',t);}catch(e){}" }} />
         <Providers>
           <Navbar />
-          <main style={{ maxWidth: 1200, margin: '0 auto', padding: '24px 16px' }}>{children}</main>
+          <main className="w-full max-w-[1440px] mx-auto px-3 sm:px-5 lg:px-6 pb-12">
+            {children}
+          </main>
           <ToastHost />
           <ConfirmHost />
         </Providers>
